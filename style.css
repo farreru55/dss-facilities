@@ -822,19 +822,21 @@ textarea {
 
 .pw-toggle {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0;
   border: 1px solid var(--border-control);
   border-radius: var(--radius-md);
   background: var(--neutral);
-  color: var(--ink);
-  font-family: var(--font-text);
-  font-size: 13px;
-  font-weight: 500;
+  color: var(--muted);
 }
 
 .pw-toggle:hover {
   background: var(--surface);
+  color: var(--ink);
 }
 
 /* Metric Summary Strip (flat hairline cells, no heavy floating cards) */
@@ -1919,4 +1921,198 @@ details[open] .table-wrap {
   .metric-cell:nth-child(n+4) {
     border-bottom: 0;
   }
+}
+
+/* Proposal v2 & ERD Revision Additions */
+.woid-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge.Terkunci {
+  background: #ECECEF;
+  color: #3A3A40;
+}
+
+.badge.Simulasi {
+  background: var(--status-dinilai-bg);
+  color: var(--status-dinilai-fg);
+}
+
+.radio-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.radio-desc {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.toggle-inline input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+
+.criterion-card.is-inactive {
+  opacity: 0.65;
+  background: var(--surface);
+}
+
+.rubric-row-edit-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--sp-2);
+  align-items: center;
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid #F0F0F4;
+}
+
+.rubric-row-edit-2:last-child {
+  border-bottom: 0;
+}
+
+@media (min-width: 640px) {
+  .rubric-row-edit-2 {
+    grid-template-columns: 64px minmax(140px, 0.9fr) minmax(200px, 1.8fr) auto;
+  }
+}
+
+.sim-weights-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--sp-3);
+}
+
+@media (min-width: 640px) {
+  .sim-weights-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  .sim-weights-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.sim-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  align-items: flex-end;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+
+/* Auth Quick Buttons Fix */
+.auth-quick .btn {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Detail Modal Popup */
+body.modal-open {
+  overflow: hidden;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(29, 29, 31, 0.48);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+}
+
+.modal-dialog {
+  width: 100%;
+  max-width: 820px;
+  max-height: min(88dvh, 760px);
+  background: var(--neutral);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
+  border-bottom: 1px solid var(--border);
+  background: var(--neutral);
+}
+
+.modal-close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.modal-close:hover {
+  background: #E8E8ED;
+}
+
+.modal-body {
+  padding: var(--sp-5) var(--sp-6);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.modal-desc-box {
+  padding: var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-6);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }

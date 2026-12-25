@@ -1083,7 +1083,7 @@ tr.row-top .rank-num {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  min-width: 240px;
+  min-width: 268px;
 }
 
 .decision-cell input {
@@ -2115,4 +2115,12 @@ body.modal-open {
   padding: var(--sp-4) var(--sp-6);
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+
+.score-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }

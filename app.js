@@ -229,6 +229,21 @@ function migrate(raw) {
 
   const defaultPerId = periode[0]?.id_periode || 1;
   const rawLap = Array.isArray(raw.laporan) ? raw.laporan : [];
+  const usedWoids = new Set(rawLap.map(r => r.woid ? String(r.woid).trim().toUpperCase() : '').filter(Boolean));
+  const yearCounters = {};
+  const allocAutoWoid = tgl => {
+    const yr = String(tgl || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    const y = /^\d{4}$/.test(yr) ? yr : String(new Date().getFullYear());
+    let seq = (yearCounters[y] || 0) + 1;
+    let candidate = `WO-${y}-${String(seq).padStart(4, '0')}`;
+    while (usedWoids.has(candidate)) {
+      seq++;
+      candidate = `WO-${y}-${String(seq).padStart(4, '0')}`;
+    }
+    yearCounters[y] = seq;
+    usedWoids.add(candidate);
+    return candidate;
+  };
   const laporan = rawLap.map((r, i) => {
     const penilaian = {};
     if (r.penilaian && typeof r.penilaian === 'object') {
@@ -248,6 +263,8 @@ function migrate(raw) {
       });
     }
     const perExists = periode.some(p => p.id_periode === Number(r.id_periode));
+    const tanggal_laporan = String(r.tanggal_laporan || new Date().toISOString().slice(0, 10));
+    const rawWoid = r.woid ? String(r.woid).trim() : '';
     return {
       id_laporan: Number(r.id_laporan) || (i + 1),
       kode_alternatif: String(r.kode_alternatif || `A${i + 1}`),
@@ -255,10 +272,10 @@ function migrate(raw) {
       gedung: r.gedung ? String(r.gedung) : '',
       kategori: String(r.kategori || DEFAULT_KATEGORI[0]),
       id_pengguna_input: Number(r.id_pengguna_input) || 2,
-      woid: r.woid ? String(r.woid).trim() : '',
+      woid: rawWoid || allocAutoWoid(tanggal_laporan),
       komponen: r.komponen ? String(r.komponen) : '',
       deskripsi_kerusakan: String(r.deskripsi_kerusakan || ''),
-      tanggal_laporan: String(r.tanggal_laporan || new Date().toISOString().slice(0, 10)),
+      tanggal_laporan,
       status: STATUS_LIST.includes(r.status) ? r.status : 'Baru',
       catatan: String(r.catatan || ''),
       terkunci: Boolean(r.terkunci),
@@ -407,6 +424,50 @@ const poolByPeriode = (periodeId = selectedPeriodeId) => db.laporan.filter(r =>
   (!periodeId || r.id_periode === Number(periodeId))
 );
 
+const allocatedCostByPeriode = (periodeId = selectedPeriodeId) => {
+  const cBiaya = costCrit();
+  if (!cBiaya) return 0;
+  return db.laporan
+    .filter(r => (!periodeId || r.id_periode === Number(periodeId)) && ['Disetujui', 'Dikerjakan', 'Selesai'].includes(r.status))
+    .reduce((s, r) => s + costOf(r), 0);
+};
+
+const remainingPaguByPeriode = periodeObj => {
+  if (!periodeObj) return 0;
+  return Math.max(0, Number(periodeObj.pagu_anggaran) - allocatedCostByPeriode(periodeObj.id_periode));
+};
+
+const generateWoid = (tanggal = '') => {
+  const yr = String(tanggal || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const year = /^\d{4}$/.test(yr) ? yr : String(new Date().getFullYear());
+  const prefix = `WO-${year}-`;
+  const existing = new Set(db.laporan.map(r => String(r.woid || '').trim().toUpperCase()));
+  let maxSeq = 0;
+  db.laporan.forEach(r => {
+    const m = String(r.woid || '').trim().toUpperCase().match(new RegExp(`^WO-${year}-(\\d+)$`));
+    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+  });
+  let seq = maxSeq + 1;
+  let code = `${prefix}${String(seq).padStart(4, '0')}`;
+  while (existing.has(code)) {
+    seq++;
+    code = `${prefix}${String(seq).padStart(4, '0')}`;
+  }
+  return code;
+};
+
+const nextAltCode = () => {
+  const maxN = db.laporan.reduce((m, r) => {
+    const match = String(r.kode_alternatif || '').match(/^A(\d+)$/i);
+    return match ? Math.max(m, Number(match[1])) : m;
+  }, 0);
+  return `A${maxN + 1}`;
+};
+
+const isKriteriaUsed = idKriteria =>
+  db.laporan.some(r => r.penilaian && r.penilaian[idKriteria] !== undefined) ||
+  db.perhitungan.some(h => (h.bobot_perhitungan || []).some(b => b.id_kriteria === idKriteria));
+
 const incompleteCount = (list = db.laporan) => list.filter(r =>
   r.status !== 'Baru' && r.status !== 'Ditolak' && r.status !== 'Selesai' && !isComplete(r)
 ).length;
@@ -543,10 +604,11 @@ const syncDraftKFromDom = () => {
   });
 };
 
-const recordCalculation = ({ status, periodeObj, list, t, weightsMap, namaSkenario = '', catatan = '', decisionsMap = null }) => {
+const recordCalculation = ({ status, periodeObj, list, t, weightsMap, namaSkenario = '', catatan = '', decisionsMap = null, mode = 'batch' }) => {
   const cBiaya = costCrit();
   const pagu = periodeObj ? Number(periodeObj.pagu_anggaran) : 0;
-  let left = pagu;
+  const teralokasiSebelum = periodeObj ? allocatedCostByPeriode(periodeObj.id_periode) : 0;
+  let left = Math.max(0, pagu - teralokasiSebelum);
   const nowStr = new Date().toLocaleString('id-ID');
 
   const hasil_perhitungan = t.sorted.map(({ r, dp, dn, v }, idx) => {
@@ -554,19 +616,24 @@ const recordCalculation = ({ status, periodeObj, list, t, weightsMap, namaSkenar
     const masuk_pagu = cBiaya ? biaya <= left : true;
     if (cBiaya && masuk_pagu) left -= biaya;
     const dec = decisionsMap ? decisionsMap[r.id_laporan] : null;
+    const fallbackKeputusan = mode === 'individual'
+      ? 'Simulasi'
+      : (status === 'final' ? (masuk_pagu ? 'Disetujui' : 'Ditunda') : 'Simulasi');
+    const fallbackAlasan = mode === 'individual' && !dec ? 'Belum diputuskan pada pengesahan individual ini' : '';
     return {
       id_laporan: r.id_laporan,
       kode_alternatif: r.kode_alternatif,
       woid: r.woid || '-',
       judul: judulLaporan(r),
       biaya,
+      biaya_estimasi: biaya,
       d_positif: dp,
       d_negatif: dn,
       nilai_preferensi: v,
       peringkat: idx + 1,
       masuk_pagu,
-      keputusan: dec?.keputusan || (status === 'final' ? (masuk_pagu ? 'Disetujui' : 'Ditunda') : 'Simulasi'),
-      alasan: dec?.alasan || ''
+      keputusan: dec?.keputusan || fallbackKeputusan,
+      alasan: dec?.alasan || fallbackAlasan
     };
   });
 
@@ -592,6 +659,7 @@ const recordCalculation = ({ status, periodeObj, list, t, weightsMap, namaSkenar
     waktu_disahkan: status === 'final' ? nowStr : null,
     status,
     pagu_anggaran: pagu,
+    sisa_pagu_awal: Math.max(0, pagu - teralokasiSebelum),
     satuan_biaya: cBiaya?.satuan || 'IDR',
     catatan,
     bobot_perhitungan,
@@ -605,7 +673,7 @@ const recordCalculation = ({ status, periodeObj, list, t, weightsMap, namaSkenar
 const pageMeta = {
   dashboard: 'Ringkasan status laporan kerusakan, peringatan keselamatan kritis, dan realisasi pagu periode.',
   peringkat: 'Pemeringkatan TOPSIS dinamis dengan simulasi penyesuaian bobot terhadap pagu anggaran periode.',
-  laporan: 'Kelola alternatif laporan kerusakan fasilitas (WOID, gedung, kategori, komponen, deskripsi) beserta statusnya.',
+  laporan: 'Kelola alternatif laporan kerusakan fasilitas (nomor WOID otomatis, gedung, kategori, komponen, deskripsi) beserta statusnya.',
   nilai: 'Pilih indikator kondisi lapangan sesuai rubrik standar (konversi otomatis skor 1–5) dan estimasi biaya nominal (IDR).',
   kriteria: 'Kelola kriteria C1–C6 secara dinamis: status aktif, jenis Benefit/Cost, bobot default, dan rubrik indikator.',
   pengesahan: 'Tinjau rincian matriks TOPSIS lalu sahkan daftar final prioritas perbaikan per periode.',
@@ -624,7 +692,7 @@ const pages = {
     const hasFilter = Boolean(fk || fg);
     const count = st => list.filter(r => r.status === st).length;
     const darurat = list.filter(r => isUrgent(r) && !['Selesai', 'Ditolak'].includes(r.status));
-    const dinilai = list.filter(r => isComplete(r) && r.status !== 'Ditolak' && r.status !== 'Selesai');
+    const dinilai = list.filter(r => r.status === 'Dinilai' && isComplete(r));
     const top = dinilai.length ? topsis(dinilai).sorted.slice(0, 5) : [];
     const cBiaya = costCrit();
     const paguAktif = activePer
@@ -714,7 +782,7 @@ const pages = {
 
     return filterHtml + incompleteBanner(inc) + alarmHtml + metricsHtml +
       `<section class="content-block"><div class="block-head"><h2>${queueTitle}</h2><a class="btn-link" href="#laporan">${isStaf() ? 'Tambah laporan' : 'Lihat semua laporan'}</a></div>${queueHtml}</section>` +
-      `<section class="content-block"><div class="block-head"><h2>5 prioritas teratas (TOPSIS)</h2>${isKabag() ? '<a class="btn-link" href="#peringkat">Simulasi &amp; semua peringkat</a>' : ''}</div>${topHtml}</section>` +
+      `<section class="content-block"><div class="block-head"><h2>5 prioritas teratas menunggu pengesahan (TOPSIS)</h2>${isKabag() ? '<a class="btn-link" href="#peringkat">Simulasi &amp; semua peringkat</a>' : ''}</div>${topHtml}</section>` +
       budgetHtml +
       `<div class="charts-grid">${bars('Distribusi laporan per status', STATUS_LIST, list, r => r.status)}${bars('Distribusi laporan per kategori', db.kategori, list, r => r.kategori)}</div>`;
   }],
@@ -773,7 +841,9 @@ const pages = {
     }
 
     const t = topsis(list, validSim ? sw : null);
-    let left = activePer ? Number(activePer.pagu_anggaran) : 0;
+    const teralokasi = activePer ? allocatedCostByPeriode(activePer.id_periode) : 0;
+    const sisaAwal = activePer ? remainingPaguByPeriode(activePer) : 0;
+    let left = sisaAwal;
     let totalFit = 0;
     let countFit = 0;
 
@@ -799,7 +869,7 @@ const pages = {
 
     const summaryBar = cBiaya && activePer
       ? `<div class="notice ${countFit === list.length ? 'notice-ok' : 'notice-warn'}" role="status">
-          <span>Dengan pagu <strong>${fmtMoney(activePer.pagu_anggaran, cBiaya.satuan)}</strong>, sebanyak <strong>${countFit} dari ${list.length}</strong> alternatif masuk alokasi perbaikan (total <strong>${fmtMoney(totalFit, cBiaya.satuan)}</strong>, sisa <strong>${fmtMoney(left, cBiaya.satuan)}</strong>).</span>
+          <span>Pagu periode <strong>${fmtMoney(activePer.pagu_anggaran, cBiaya.satuan)}</strong>${teralokasi > 0 ? ` (sudah teralokasi <strong>${fmtMoney(teralokasi, cBiaya.satuan)}</strong>, sisa tersedia <strong>${fmtMoney(sisaAwal, cBiaya.satuan)}</strong>)` : ''}: sebanyak <strong>${countFit} dari ${list.length}</strong> alternatif masuk alokasi perbaikan (total <strong>${fmtMoney(totalFit, cBiaya.satuan)}</strong>, sisa akhir <strong>${fmtMoney(left, cBiaya.satuan)}</strong>).</span>
           <a class="btn btn-secondary btn-sm" href="#pengesahan">Lanjut ke Pengesahan</a>
         </div>`
       : '';
@@ -825,8 +895,9 @@ const pages = {
           <label class="field" for="lap-per">Periode pemeliharaan
             <select id="lap-per" name="id_periode" required>${db.periode.map(p => `<option value="${p.id_periode}"${p.id_periode === defaultPerId ? ' selected' : ''}>${esc(p.nama_periode)}</option>`).join('')}</select>
           </label>
-          <label class="field" for="lap-woid">Nomor Work Order / WOID (opsional)
-            <input id="lap-woid" name="woid" value="${esc(editing?.woid || '')}" placeholder="Contoh: WO326257 (kosongkan jika laporan baru)">
+          <label class="field" for="lap-woid">Nomor Work Order / WOID (otomatis)
+            <input id="lap-woid" name="woid_display" value="${esc(editing?.woid || generateWoid(new Date().toISOString().slice(0, 10)))}" readonly disabled aria-describedby="woid-hint">
+            <span id="woid-hint" class="field-hint">${editing ? 'Nomor Work Order ditetapkan sistem dan tidak dapat diubah.' : 'Dibuat otomatis oleh sistem saat laporan disimpan.'}</span>
           </label>
           <label class="field" for="lap-komp">Komponen / Fasilitas
             <input id="lap-komp" name="komponen" value="${esc(editing?.komponen || '')}" placeholder="Contoh: Lift, Stopkontak Listrik, AC Ruang Server" required>
@@ -1004,13 +1075,13 @@ const pages = {
     return `<form id="krit" class="narrow-form">
       <div id="weightSummary" class="weight-summary ${valid ? 'is-valid' : 'is-invalid'}" role="status" aria-live="polite">
         <div style="flex:1;min-width:180px;display:flex;flex-direction:column;gap:6px">
-          <div style="display:flex;justify-content:space-between;gap:12px">
-            <span>Total bobot kriteria aktif (${activeList.length} dari ${draftK.length}) harus tepat <strong>100%</strong></span>
-            
+          <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <span>Total bobot kriteria aktif (<span id="weightActiveCount">${activeList.length}</span> dari ${draftK.length})</span>
+            <strong id="weightTotal">${valid ? `${rounded}%` : `${rounded}% (harus 100%)`}</strong>
           </div>
           <div class="weight-bar" aria-hidden="true"><i id="weightBarFill" style="width:${barPct}%"></i></div>
         </div>
-        ${btn('ratakanBobot', 0, 'Ratakan aktif ke 100%', 'btn btn-secondary btn-sm')}
+        ${btn('ratakanBobot', 0, 'Ratakan bobot', 'btn btn-secondary btn-sm')}
       </div>
 
       <div class="kriteria-toolbar">
@@ -1018,7 +1089,9 @@ const pages = {
         ${btn('tambahKrit', 0, 'Tambah kriteria', 'btn btn-sm')}
       </div>
 
-      ${draftK.map((k, j) => `<div class="criterion-card${k.aktif ? '' : ' is-inactive'}">
+      ${draftK.map((k, j) => {
+        const used = isKriteriaUsed(k.id_kriteria);
+        return `<div class="criterion-card${k.aktif ? '' : ' is-inactive'}">
         <div class="criterion-head">
           <div class="actions-cell">
             <span class="criterion-code">${esc(k.kode || `C${j + 1}`)}</span>
@@ -1027,7 +1100,7 @@ const pages = {
           <div class="criterion-actions">
             ${j > 0 ? btn('naikKrit', j, 'Naik', 'btn btn-secondary btn-sm') : ''}
             ${j < draftK.length - 1 ? btn('turunKrit', j, 'Turun', 'btn btn-secondary btn-sm') : ''}
-            ${draftK.length > 1 ? btn('hapusKrit', j, 'Hapus', 'btn btn-danger btn-sm') : ''}
+            ${draftK.length > 1 ? (used ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="Sudah dipakai pada penilaian/riwayat; nonaktifkan centang Aktif alih-alih menghapus">Terpakai</button>` : btn('hapusKrit', j, 'Hapus', 'btn btn-danger btn-sm')) : ''}
           </div>
         </div>
         <div class="kriteria-meta-grid">
@@ -1060,7 +1133,8 @@ const pages = {
             <div class="rubric-footer">${btn('tambahOpsi', j, 'Tambah level skor', 'btn btn-secondary btn-sm')}</div>`
         : `<label class="field" for="sat${j}">Satuan nominal<input id="sat${j}" name="sat${j}" value="${esc(k.satuan)}" placeholder="Contoh: IDR, Rp, jam"></label>
              <p class="field-hint">Tipe nominal menerima angka positif (&gt; 0) langsung tanpa konversi rubrik.</p>`}
-      </div>`).join('')}
+      </div>`;
+      }).join('')}
 
       <div class="form-footer">
         ${btn('batalKrit', 0, 'Batal perubahan', 'btn btn-secondary')}
@@ -1093,7 +1167,9 @@ const pages = {
     }
 
     const t = topsis(list);
-    let left = activePer ? Number(activePer.pagu_anggaran) : 0;
+    const teralokasi = activePer ? allocatedCostByPeriode(activePer.id_periode) : 0;
+    const sisaAwal = activePer ? remainingPaguByPeriode(activePer) : 0;
+    let left = sisaAwal;
     const fitIds = [];
     const rows = t.sorted.map(({ r, dp, dn, v }, n) => {
       const cVal = cBiaya ? costOf(r) : 0;
@@ -1106,7 +1182,7 @@ const pages = {
         `<span class="rank-num">${n + 1}</span>`,
         titleCell(r),
         cBiaya ? `${fmtVal(cBiaya, cVal)}<div style="margin-top:4px"><span class="badge ${fit ? 'fit-ok' : 'fit-no'}">${fit ? 'Masuk Pagu' : 'Di Luar Pagu'}</span></div>` : '-',
-        `<span class="score-val">${f4(v)}</span><div class="cell-sub">D+: ${f4(dp)} · D−: ${f4(dn)}</div>`,
+        `<div class="score-stack"><span class="score-val">${f4(v)}</span><span class="cell-sub">D+: ${f4(dp)}</span><span class="cell-sub">D−: ${f4(dn)}</span></div>`,
         `<div class="decision-cell">
           <div class="actions-cell">
             ${btn('Setuju', r.id_laporan, 'Setujui', 'btn btn-sm')}
@@ -1114,7 +1190,7 @@ const pages = {
             ${btn('Tolak', r.id_laporan, 'Tolak', 'btn btn-danger btn-sm')}
           </div>
           <label class="sr-only" for="why${r.id_laporan}">Alasan keputusan untuk ${esc(judulLaporan(r))}</label>
-          <input id="why${r.id_laporan}" placeholder="Alasan (wajib untuk tunda atau tolak)"${errMsg ? ' aria-invalid="true"' : ''}>
+          <input id="why${r.id_laporan}" placeholder="Alasan (wajib jika tunda/tolak)"${errMsg ? ' aria-invalid="true"' : ''}>
           ${errMsg ? `<span class="inline-error" role="alert">${esc(errMsg)}</span>` : ''}
         </div>`
       ];
@@ -1124,7 +1200,7 @@ const pages = {
       <div class="block-head">
         <div>
           <h2>Pengesahan Daftar Final Periode (Batch)</h2>
-          <p class="block-meta">Mengesahkan <strong>${fitIds.length} alternatif teratas</strong> yang masuk pagu (${fmtMoney(activePer?.pagu_anggaran || 0, cBiaya?.satuan)}) menjadi berstatus <strong>Disetujui</strong>, menyimpan catatan <code>perhitungan (final)</code>, dan mengunci penilaian agar tetap dapat ditelusuri.</p>
+          <p class="block-meta">Mengesahkan <strong>${fitIds.length} alternatif teratas</strong> yang masuk sisa pagu tersedia (<strong>${fmtMoney(sisaAwal, cBiaya?.satuan)}</strong>${teralokasi > 0 ? ` dari pagu ${fmtMoney(activePer?.pagu_anggaran || 0, cBiaya?.satuan)}, teralokasi ${fmtMoney(teralokasi, cBiaya?.satuan)}` : ''}) menjadi berstatus <strong>Disetujui</strong>, menyimpan catatan <code>perhitungan (final)</code>, dan mengunci penilaian agar tetap dapat ditelusuri.</p>
         </div>
         ${btn('sahkanBatch', activePer?.id_periode || 0, `Sahkan Daftar Final (${fitIds.length} laporan)`, 'btn btn-sm')}
       </div>
@@ -1183,7 +1259,7 @@ const pages = {
         <p class="history-reason">
           Dibuat oleh: <strong>${esc(h.dibuat_oleh)}</strong>
           ${h.disahkan_oleh ? ` · Disahkan oleh: <strong>${esc(h.disahkan_oleh)}</strong> (${esc(h.waktu_disahkan)})` : ''}
-          · Pagu periode: <strong>${fmtMoney(h.pagu_anggaran, h.satuan_biaya || 'IDR')}</strong>
+          · Pagu periode: <strong>${fmtMoney(h.pagu_anggaran, h.satuan_biaya || 'IDR')}</strong>${h.sisa_pagu_awal !== undefined && h.sisa_pagu_awal < h.pagu_anggaran ? ` (sisa tersedia saat hitung: <strong>${fmtMoney(h.sisa_pagu_awal, h.satuan_biaya || 'IDR')}</strong>)` : ''}
           ${h.catatan ? `<br>Catatan: ${esc(h.catatan)}` : ''}
         </p>
         <div class="chips">${chipHtml}</div>
@@ -1315,6 +1391,7 @@ function hitung(list) {
 function updateWeightSummary() {
   const el = $('#weightSummary');
   const totEl = $('#weightTotal');
+  const actEl = $('#weightActiveCount');
   const barEl = $('#weightBarFill');
   if (!el || !totEl || !draftK) return;
   let sum = 0;
@@ -1328,7 +1405,8 @@ function updateWeightSummary() {
   });
   const rounded = Math.round(sum * 1000) / 1000;
   const valid = activeCount > 0 && Math.abs(sum - 100) <= 0.001;
-  totEl.textContent = `${rounded}% (${(sum / 100).toFixed(4)})`;
+  totEl.textContent = valid ? `${rounded}%` : `${rounded}% (harus 100%)`;
+  if (actEl) actEl.textContent = String(activeCount);
   if (barEl) barEl.style.width = `${Math.min(100, Math.max(0, sum))}%`;
   el.classList.toggle('is-valid', valid);
   el.classList.toggle('is-invalid', !valid);
@@ -1409,6 +1487,10 @@ function render() {
 document.addEventListener('change', e => {
   if (e.target.id === 'per') {
     selectedPeriodeId = Number(e.target.value) || 0;
+  } else if (e.target.id === 'lap-tgl' && !editAltId) {
+    const wEl = $('#lap-woid');
+    if (wEl) wEl.value = generateWoid(e.target.value);
+    return;
   } else if (e.target.id === 'fk') {
     fk = e.target.value;
   } else if (e.target.id === 'fg') {
@@ -1643,7 +1725,8 @@ document.addEventListener('click', e => {
     }
     const t = topsis(list);
     const cBiaya = costCrit();
-    let left = activePer ? Number(activePer.pagu_anggaran) : 0;
+    const sisaAwal = activePer ? remainingPaguByPeriode(activePer) : 0;
+    let left = sisaAwal;
     const decisionsMap = {};
     let approvedCount = 0;
 
@@ -1655,10 +1738,10 @@ document.addEventListener('click', e => {
         r.status = 'Disetujui';
         r.terkunci = true;
         r.catatan = `Disahkan pada daftar final periode ${activePer?.nama_periode || ''}`.trim();
-        decisionsMap[r.id_laporan] = { keputusan: 'Disetujui', alasan: 'Masuk alokasi pagu periode' };
+        decisionsMap[r.id_laporan] = { keputusan: 'Disetujui', alasan: 'Masuk alokasi sisa pagu periode' };
         approvedCount++;
       } else {
-        r.catatan = 'Belum masuk pagu anggaran periode saat pengesahan final.';
+        r.catatan = 'Belum masuk sisa pagu anggaran periode saat pengesahan final.';
         decisionsMap[r.id_laporan] = { keputusan: 'Ditunda', alasan: 'Melebihi sisa pagu periode' };
       }
     });
@@ -1669,8 +1752,9 @@ document.addEventListener('click', e => {
       list,
       t,
       namaSkenario: 'Pengesahan Daftar Final Periode',
-      catatan: `${approvedCount} dari ${list.length} laporan disetujui dalam batas pagu.`,
-      decisionsMap
+      catatan: `${approvedCount} dari ${list.length} laporan disetujui dalam batas sisa pagu.`,
+      decisionsMap,
+      mode: 'batch'
     });
     save();
     notice = { type: 'ok', text: `Pengesahan Final tersimpan: ${approvedCount} laporan disetujui & penilaiannya dikunci. Lihat jejak lengkap di menu Riwayat.` };
@@ -1706,6 +1790,11 @@ document.addEventListener('click', e => {
 
   if (act === 'hapusKrit') {
     syncDraftKFromDom();
+    const target = draftK[Number(id)];
+    if (target && isKriteriaUsed(target.id_kriteria)) {
+      notice = { type: 'err', text: `Kriteria ${target.kode} sudah digunakan pada penilaian/riwayat perhitungan. Nonaktifkan centang "Aktif" alih-alih menghapusnya.` };
+      return render();
+    }
     if (draftK.length > 1) draftK.splice(Number(id), 1);
     return render();
   }
@@ -1905,6 +1994,17 @@ document.addEventListener('click', e => {
     }
     delete whyErr[id];
     const activePer = getPeriode(r.id_periode) || getCurrentPeriode();
+    const cBiaya = costCrit();
+    if (act === 'Setuju' && cBiaya && activePer) {
+      const sisa = remainingPaguByPeriode(activePer);
+      const biaya = costOf(r);
+      if (biaya > sisa && !alasan) {
+        whyErr[id] = `Biaya (${fmtMoney(biaya, cBiaya.satuan)}) melebihi sisa pagu (${fmtMoney(sisa, cBiaya.satuan)}). Isi alasan persetujuan khusus jika tetap ingin menyetujui.`;
+        render();
+        $('#why' + id)?.focus();
+        return;
+      }
+    }
     const snapPool = poolByPeriode(activePer?.id_periode);
     const t = topsis(snapPool);
     const statusMap = { Setuju: 'Disetujui', Tunda: 'Dinilai', Tolak: 'Ditolak' };
@@ -1917,7 +2017,8 @@ document.addEventListener('click', e => {
       t,
       namaSkenario: `Keputusan Individual (${keputusanLabel}): ${r.kode_alternatif}`,
       catatan: alasan || `Keputusan ${keputusanLabel} untuk ${judulLaporan(r)}`,
-      decisionsMap: { [r.id_laporan]: { keputusan: keputusanLabel, alasan } }
+      decisionsMap: { [r.id_laporan]: { keputusan: keputusanLabel, alasan: alasan || `Keputusan individual ${keputusanLabel}` } },
+      mode: 'individual'
     });
 
     r.status = statusMap[act];
@@ -1950,20 +2051,11 @@ document.addEventListener('submit', e => {
 
   if (id === 'lapor') {
     const id_periode = Number(d.id_periode) || db.periode[0]?.id_periode || 1;
-    const woid = String(d.woid || '').trim();
     const komponen = String(d.komponen || '').trim();
     const gedung = String(d.gedung || '').trim();
     const kategori = String(d.kategori || '').trim();
     const tanggal_laporan = String(d.tanggal_laporan || '').trim();
     const deskripsi_kerusakan = String(d.deskripsi_kerusakan || '').trim();
-
-    if (woid) {
-      const dup = db.laporan.find(x => x.woid && x.woid.toLowerCase() === woid.toLowerCase() && x.id_laporan !== editAltId);
-      if (dup) {
-        notice = { type: 'err', text: `Nomor WOID "${woid}" sudah terdaftar pada ${judulLaporan(dup)}.` };
-        return render();
-      }
-    }
 
     if (gedung && !db.gedung.includes(gedung)) db.gedung.push(gedung);
     if (kategori && !db.kategori.includes(kategori)) db.kategori.push(kategori);
@@ -1971,20 +2063,20 @@ document.addEventListener('submit', e => {
     if (editAltId) {
       const target = db.laporan.find(x => x.id_laporan === editAltId);
       if (target && !target.terkunci) {
-        Object.assign(target, { id_periode, woid, komponen, gedung, kategori, tanggal_laporan, deskripsi_kerusakan });
+        Object.assign(target, { id_periode, komponen, gedung, kategori, tanggal_laporan, deskripsi_kerusakan });
         notice = { type: 'ok', text: `Perubahan laporan "${judulLaporan(target)}" berhasil disimpan.` };
       }
       editAltId = 0;
     } else {
-      const nextNum = db.laporan.length + 1;
+      const autoWoid = generateWoid(tanggal_laporan);
       const newLap = {
         id_laporan: Date.now(),
-        kode_alternatif: `A${nextNum}`,
+        kode_alternatif: nextAltCode(),
         id_periode,
         gedung,
         kategori,
         id_pengguna_input: currentUser?.id_pengguna || 2,
-        woid,
+        woid: autoWoid,
         komponen,
         deskripsi_kerusakan,
         tanggal_laporan,
@@ -1994,7 +2086,7 @@ document.addEventListener('submit', e => {
         penilaian: {}
       };
       db.laporan.push(newLap);
-      notice = { type: 'ok', text: `Laporan "${judulLaporan(newLap)}" berhasil ditambahkan. Lanjutkan dengan mengisi penilaian indikator.` };
+      notice = { type: 'ok', text: `Laporan "${judulLaporan(newLap)}" (${autoWoid}) berhasil ditambahkan. Lanjutkan dengan mengisi penilaian indikator.` };
     }
     save();
     return render();
@@ -2044,7 +2136,7 @@ document.addEventListener('submit', e => {
     }
     const sum = activeList.reduce((s, k) => s + (Number(k.bobot_default) || 0), 0);
     if (Math.abs(sum - 100) > 0.001) {
-      notice = { type: 'err', text: `Total bobot kriteria aktif saat ini ${Math.round(sum * 1000) / 1000}%. Sesuaikan atau tekan "Ratakan aktif ke 100%".` };
+      notice = { type: 'err', text: `Total bobot kriteria aktif saat ini ${Math.round(sum * 1000) / 1000}%. Sesuaikan atau tekan "Ratakan bobot".` };
       render(); window.scrollTo({ top: 0, behavior: 'auto' }); return;
     }
     if (draftK.some(k => k.tipe_input === 'rubrik' && (!Array.isArray(k.rubrik) || k.rubrik.length < 2 || k.rubrik.some(o => !o.label.trim())))) {

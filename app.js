@@ -323,6 +323,7 @@ let confirmReset = '';
 let draftK = null;
 let simWeights = null;
 let simScenarioName = '';
+let pageState = {};
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -573,6 +574,58 @@ const incompleteBanner = count => count > 0
 
 const ensureDraftK = () => { if (!draftK) draftK = clone(db.kriteria); };
 
+const paginate = (key, items, defaultSize = 10) => {
+  const cur = pageState[key] || { page: 1, size: defaultSize };
+  const size = Number(cur.size) || defaultSize;
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(Math.max(1, Number(cur.page) || 1), totalPages);
+  pageState[key] = { page, size };
+  const startIdx = (page - 1) * size;
+  return {
+    slice: items.slice(startIdx, startIdx + size),
+    page,
+    size,
+    total,
+    totalPages,
+    start: total ? startIdx + 1 : 0,
+    end: Math.min(total, startIdx + size)
+  };
+};
+
+const pageTokens = (page, totalPages) => {
+  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+  const out = [1];
+  if (page > 3) out.push('...');
+  for (let p = Math.max(2, page - 1); p <= Math.min(totalPages - 1, page + 1); p++) out.push(p);
+  if (page < totalPages - 2) out.push('...');
+  out.push(totalPages);
+  return out;
+};
+
+const pagerHtml = (key, pg, sizes = [5, 10, 20, 50]) => {
+  if (pg.total <= sizes[0] && pg.totalPages <= 1) return '';
+  const sizeOpts = sizes.includes(pg.size) ? sizes : [...sizes, pg.size].sort((a, b) => a - b);
+  const pagesBtns = pageTokens(pg.page, pg.totalPages).map(tok =>
+    tok === '...'
+      ? '<span class="pager-ellipsis" aria-hidden="true">...</span>'
+      : `<button type="button" class="pager-btn" data-act="goPage" data-id="${key}:${tok}"${tok === pg.page ? ' aria-current="page"' : ''} aria-label="Halaman ${tok}">${tok}</button>`
+  ).join('');
+  return `<div class="pager">
+    <div class="pager-info">
+      <span>Menampilkan <strong>${pg.start}–${pg.end}</strong> dari <strong>${pg.total}</strong> data</span>
+      <label class="pager-size">Per halaman
+        <select data-page-size="${key}" aria-label="Jumlah data per halaman">${sizeOpts.map(s => `<option value="${s}"${s === pg.size ? ' selected' : ''}>${s}</option>`).join('')}</select>
+      </label>
+    </div>
+    ${pg.totalPages > 1 ? `<nav class="pager-nav" aria-label="Navigasi halaman">
+      <button type="button" class="pager-btn" data-act="goPage" data-id="${key}:${pg.page - 1}"${pg.page <= 1 ? ' disabled' : ''}>Sebelumnya</button>
+      ${pagesBtns}
+      <button type="button" class="pager-btn" data-act="goPage" data-id="${key}:${pg.page + 1}"${pg.page >= pg.totalPages ? ' disabled' : ''}>Berikutnya</button>
+    </nav>` : ''}
+  </div>`;
+};
+
 const syncDraftKFromDom = () => {
   if (!draftK || !$('#krit')) return;
   draftK.forEach((k, j) => {
@@ -721,12 +774,13 @@ const pages = {
     ].map(([l, n]) => `<div class="metric-cell"><span class="metric-value">${n}</span><span class="metric-label">${l}</span></div>`).join('')}</div>`;
 
     const queueTitle = isStaf() ? 'Laporan baru menunggu inspeksi & penilaian' : 'Laporan dinilai menunggu pengesahan';
+    const pgQueue = paginate('dashQueue', antre, 5);
     const queueHtml = antre.length
       ? table(
         ['Kasus kerusakan', { label: 'Aksi', cls: 'num-col' }],
-        antre.map(r => [titleCell(r), isStaf() ? btn('nilai', r.id_laporan, 'Nilai') : btn('sahkan', r.id_laporan, 'Tinjau & Sahkan')]),
+        pgQueue.slice.map(r => [titleCell(r), isStaf() ? btn('nilai', r.id_laporan, 'Nilai') : btn('sahkan', r.id_laporan, 'Tinjau & Sahkan')]),
         { compact: true }
-      )
+      ) + pagerHtml('dashQueue', pgQueue, [5, 10, 20])
       : emptyState(
         isStaf() ? 'Tidak ada laporan baru menunggu penilaian' : 'Tidak ada laporan menunggu pengesahan',
         isStaf()
@@ -846,11 +900,25 @@ const pages = {
     let left = sisaAwal;
     let totalFit = 0;
     let countFit = 0;
+    const fitSet = new Set();
+    t.sorted.forEach(({ r }) => {
+      if (!cBiaya) { fitSet.add(r.id_laporan); return; }
+      const cVal = costOf(r);
+      if (cVal <= left) {
+        left -= cVal;
+        totalFit += cVal;
+        countFit++;
+        fitSet.add(r.id_laporan);
+      }
+    });
 
     const head = ['Peringkat', 'Kasus kerusakan', { label: 'D+', cls: 'num-col' }, { label: 'D−', cls: 'num-col' }, 'Nilai Preferensi (Vi)'];
     if (cBiaya) head.push({ label: `Estimasi Biaya (${cBiaya.satuan || 'IDR'})`, cls: 'num-col' }, 'Status Pagu');
 
-    const rows = t.sorted.map(({ r, dp, dn, v }, n) => {
+    const pgRank = paginate('peringkat', t.sorted, 10);
+    const rows = pgRank.slice.map(({ r, dp, dn, v }, idx) => {
+      const n = (pgRank.page - 1) * pgRank.size + idx;
+      const fit = fitSet.has(r.id_laporan);
       const row = [
         `<span class="rank-num">${n + 1}</span>`,
         titleCell(r),
@@ -860,8 +928,6 @@ const pages = {
       ];
       if (cBiaya) {
         const cVal = costOf(r);
-        const fit = cVal <= left;
-        if (fit) { left -= cVal; totalFit += cVal; countFit++; }
         row.push(fmtVal(cBiaya, cVal), `<span class="badge ${fit ? 'fit-ok' : 'fit-no'}">${fit ? 'Masuk Pagu' : 'Melebihi Pagu'}</span>`);
       }
       return row;
@@ -878,7 +944,7 @@ const pages = {
       ? `<div class="notice notice-warn" role="status"><span>Hanya terdapat 1 laporan pada periode ini. Tambahkan minimal 2 alternatif agar jarak terhadap solusi ideal A+ dan A− dapat dibandingkan.</span></div>`
       : '';
 
-    return filterHtml + simPanel + incompleteBanner(inc) + oneAltWarn + summaryBar + table(head, rows, { highlightFirst: true });
+    return filterHtml + simPanel + incompleteBanner(inc) + oneAltWarn + summaryBar + table(head, rows, { highlightFirst: pgRank.page === 1 }) + pagerHtml('peringkat', pgRank);
   }, 'kabag_sarpras'],
 
   laporan: ['Laporan', () => {
@@ -917,14 +983,15 @@ const pages = {
         </div>
         <datalist id="gedung-list">${gedungOpts.map(v => `<option value="${esc(v)}">`).join('')}</datalist>
         <div class="form-footer">
-          <span class="field-hint">${editing ? 'Mengubah detail laporan tidak menghapus penilaian yang sudah diisi.' : 'Laporan baru otomatis dicatat atas nama staf penginput dan berstatus Baru hingga dinilai.'}</span>
+          <span class="field-hint">${editing ? 'Mengubah detail laporan tidak menghapus penilaian yang sudah diisi.' : 'Pilih Simpan Laporan untuk menyimpan draf, atau Nilai untuk langsung menilai indikator.'}</span>
           <div class="form-actions-inline">
             ${editing ? btn('batalEditAlt', 0, 'Batal', 'btn btn-secondary') : ''}
-            <button type="submit">${editing ? 'Simpan perubahan' : 'Simpan laporan'}</button>
+            <button type="submit" class="btn btn-secondary" data-after="simpan">${editing ? 'Simpan perubahan' : 'Simpan Laporan'}</button>
+            <button type="submit" class="btn" data-after="nilai">Nilai</button>
           </div>
         </div>
       </form>
-    </section>` : `<div class="notice notice-ok" role="status"><span>Mode pantau Kabag Sarpras: penginputan &amp; penilaian kondisi lapangan dilakukan oleh <strong>Staf Teknisi</strong> sesuai pembagian peran sistem. Klik <strong>Rincian</strong> untuk meninjau hasil inspeksi.</span></div>`;
+    </section>` : '';
 
     const detailReport = viewDetailId ? db.laporan.find(r => r.id_laporan === viewDetailId) : null;
     const detailModalHtml = detailReport ? `<div class="modal-backdrop" data-modal-backdrop="1" role="dialog" aria-modal="true" aria-labelledby="detail-title">
@@ -981,10 +1048,11 @@ const pages = {
       ${hasFilter ? `<div class="filter-actions">${btn('resetLapFilter', 0, 'Reset', 'btn btn-secondary btn-sm')}</div>` : ''}
     </div>`;
 
+    const pgLap = paginate('laporan', filtered, 10);
     const listHtml = filtered.length
       ? table(
         ['Kasus kerusakan', 'Kategori & Periode', 'Status & Catatan', { label: 'Aksi', cls: 'num-col' }],
-        filtered.map(r => {
+        pgLap.slice.map(r => {
           const pObj = getPeriode(r.id_periode);
           const needScore = r.status === 'Baru' || (r.status !== 'Ditolak' && r.status !== 'Selesai' && !isComplete(r));
           const meta = `<div>${esc(r.kategori || '-')}</div><span class="cell-sub">${esc(pObj?.nama_periode || '-')}${r.tanggal_laporan ? ' · ' + esc(r.tanggal_laporan) : ''}</span>`;
@@ -1010,7 +1078,7 @@ const pages = {
           }
           return [titleCell(r), meta, info, `<div class="actions-cell" style="justify-content:flex-end">${mainAct}</div>`];
         })
-      )
+      ) + pagerHtml('laporan', pgLap)
       : emptyState(
         hasFilter ? 'Tidak ada laporan yang cocok' : 'Belum ada laporan kerusakan',
         hasFilter ? 'Ubah kata kunci pencarian atau filter status untuk melihat laporan lain.' : 'Tambahkan laporan kerusakan fasilitas pertama melalui formulir di atas.',
@@ -1171,11 +1239,19 @@ const pages = {
     const sisaAwal = activePer ? remainingPaguByPeriode(activePer) : 0;
     let left = sisaAwal;
     const fitIds = [];
-    const rows = t.sorted.map(({ r, dp, dn, v }, n) => {
+    const fitSet = new Set();
+    t.sorted.forEach(({ r }) => {
       const cVal = cBiaya ? costOf(r) : 0;
       const fit = cBiaya ? cVal <= left : true;
-      if (cBiaya && fit) { left -= cVal; fitIds.push(r.id_laporan); }
-      else if (!cBiaya) fitIds.push(r.id_laporan);
+      if (cBiaya && fit) { left -= cVal; fitIds.push(r.id_laporan); fitSet.add(r.id_laporan); }
+      else if (!cBiaya) { fitIds.push(r.id_laporan); fitSet.add(r.id_laporan); }
+    });
+
+    const pgPeng = paginate('pengesahan', t.sorted, 10);
+    const rows = pgPeng.slice.map(({ r, dp, dn, v }, idx) => {
+      const n = (pgPeng.page - 1) * pgPeng.size + idx;
+      const cVal = cBiaya ? costOf(r) : 0;
+      const fit = fitSet.has(r.id_laporan);
 
       const errMsg = whyErr[r.id_laporan] || '';
       return [
@@ -1207,7 +1283,7 @@ const pages = {
     </div>`;
 
     return topBar + incompleteBanner(inc) + calcHtml + batchPanel +
-      `<section class="content-block"><h2>Atau putuskan per laporan</h2>${table(['Peringkat', 'Kasus kerusakan', 'Estimasi & Pagu', 'Skor TOPSIS', 'Keputusan Individual'], rows, { highlightFirst: true })}</section>`;
+      `<section class="content-block"><h2>Atau putuskan per laporan</h2>${table(['Peringkat', 'Kasus kerusakan', 'Estimasi & Pagu', 'Skor TOPSIS', 'Keputusan Individual'], rows, { highlightFirst: pgPeng.page === 1 })}${pagerHtml('pengesahan', pgPeng)}</section>`;
   }, 'kabag_sarpras'],
 
   riwayat: ['Riwayat', () => {
@@ -1219,7 +1295,8 @@ const pages = {
       );
     }
 
-    return `<div class="history-list">${db.perhitungan.map(h => {
+    const pgRiw = paginate('riwayat', db.perhitungan, 5);
+    return `<div class="history-list">${pgRiw.slice.map(h => {
       const statusBadge = h.status === 'final'
         ? '<span class="badge Disetujui">Final (Disahkan)</span>'
         : '<span class="badge Dinilai">Simulasi</span>';
@@ -1268,7 +1345,7 @@ const pages = {
           ${table(rankHead, rankRows, { highlightFirst: true })}
         </details>
       </article>`;
-    }).join('')}</div>`;
+    }).join('')}</div>${pagerHtml('riwayat', pgRiw, [5, 10, 20])}`;
   }, 'kabag_sarpras'],
 
   pengaturan: ['Pengaturan', () => {
@@ -1493,10 +1570,16 @@ document.addEventListener('change', e => {
     return;
   } else if (e.target.id === 'fk') {
     fk = e.target.value;
+    if (pageState.dashQueue) pageState.dashQueue.page = 1;
   } else if (e.target.id === 'fg') {
     fg = e.target.value;
+    if (pageState.dashQueue) pageState.dashQueue.page = 1;
   } else if (e.target.id === 'fst') {
     fst = e.target.value;
+    if (pageState.laporan) pageState.laporan.page = 1;
+  } else if (e.target.dataset.pageSize) {
+    const pKey = e.target.dataset.pageSize;
+    pageState[pKey] = { page: 1, size: Math.max(1, Number(e.target.value) || 10) };
   } else if (e.target.id === 'pagu') {
     const activePer = getCurrentPeriode();
     if (activePer) {
@@ -1575,6 +1658,7 @@ document.addEventListener('input', e => {
   }
   if (e.target.id === 'qLap') {
     qLap = e.target.value;
+    if (pageState.laporan) pageState.laporan.page = 1;
     const caret = e.target.selectionStart;
     render();
     const inp = $('#qLap');
@@ -1620,6 +1704,13 @@ document.addEventListener('click', e => {
   if (act === 'tutupNotif') { notice = null; return render(); }
   if (act === 'tutupDetail') { viewDetailId = 0; return render(); }
   if (act === 'lihatDetail') { viewDetailId = Number(id); return render(); }
+  if (act === 'goPage') {
+    const [pKey, pNum] = String(id).split(':');
+    const cur = pageState[pKey] || { page: 1, size: 10 };
+    pageState[pKey] = { ...cur, page: Math.max(1, Number(pNum) || 1) };
+    render();
+    return;
+  }
 
   if (act === 'mata') {
     const i = $('#pw');
@@ -2056,15 +2147,25 @@ document.addEventListener('submit', e => {
     const kategori = String(d.kategori || '').trim();
     const tanggal_laporan = String(d.tanggal_laporan || '').trim();
     const deskripsi_kerusakan = String(d.deskripsi_kerusakan || '').trim();
+    const goNilai = e.submitter?.dataset?.after === 'nilai';
 
     if (gedung && !db.gedung.includes(gedung)) db.gedung.push(gedung);
     if (kategori && !db.kategori.includes(kategori)) db.kategori.push(kategori);
+
+    let savedId = editAltId;
+    let savedTitle = '';
 
     if (editAltId) {
       const target = db.laporan.find(x => x.id_laporan === editAltId);
       if (target && !target.terkunci) {
         Object.assign(target, { id_periode, komponen, gedung, kategori, tanggal_laporan, deskripsi_kerusakan });
-        notice = { type: 'ok', text: `Perubahan laporan "${judulLaporan(target)}" berhasil disimpan.` };
+        savedTitle = judulLaporan(target);
+        notice = {
+          type: 'ok',
+          text: goNilai
+            ? `Perubahan laporan "${savedTitle}" disimpan. Lanjutkan mengisi penilaian indikator.`
+            : `Perubahan laporan "${savedTitle}" berhasil disimpan.`
+        };
       }
       editAltId = 0;
     } else {
@@ -2086,9 +2187,20 @@ document.addEventListener('submit', e => {
         penilaian: {}
       };
       db.laporan.push(newLap);
-      notice = { type: 'ok', text: `Laporan "${judulLaporan(newLap)}" (${autoWoid}) berhasil ditambahkan. Lanjutkan dengan mengisi penilaian indikator.` };
+      savedId = newLap.id_laporan;
+      savedTitle = judulLaporan(newLap);
+      notice = {
+        type: 'ok',
+        text: goNilai
+          ? `Laporan "${savedTitle}" (${autoWoid}) tersimpan. Silakan lengkapi penilaian indikator.`
+          : `Laporan "${savedTitle}" (${autoWoid}) berhasil ditambahkan. Lanjutkan dengan mengisi penilaian indikator.`
+      };
     }
     save();
+    if (goNilai && savedId) {
+      editNilaiId = savedId;
+      location.hash = 'nilai';
+    }
     return render();
   }
 

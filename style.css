@@ -533,19 +533,22 @@ button[type="submit"]:active {
   background: #0055B3;
 }
 
-.btn-secondary {
+.btn.btn-secondary,
+button[type="submit"].btn-secondary {
   background: var(--neutral);
   color: var(--primary);
   border: 1px solid var(--border-control);
 }
 
-.btn-secondary:hover {
+.btn.btn-secondary:hover,
+button[type="submit"].btn-secondary:hover {
   background: var(--surface);
   color: var(--tertiary);
   border-color: var(--tertiary);
 }
 
-.btn-secondary:active {
+.btn.btn-secondary:active,
+button[type="submit"].btn-secondary:active {
   background: #E8E8ED;
 }
 
@@ -1083,7 +1086,7 @@ tr.row-top .rank-num {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  min-width: 240px;
+  min-width: 268px;
 }
 
 .decision-cell input {
@@ -1899,6 +1902,87 @@ details[open] .table-wrap {
   border-radius: var(--radius-full);
 }
 
+/* Pagination Bar */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--neutral);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.pager-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pager-size select {
+  width: auto;
+  min-height: 36px;
+  padding: 6px 32px 6px 12px;
+  font-size: 13px;
+  background-position: right 10px center;
+}
+
+.pager-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--neutral);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager-btn:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border-control);
+}
+
+.pager-btn[aria-current="page"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--neutral);
+  font-weight: 600;
+}
+
+.pager-ellipsis {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* Remove right border on wrapping metric grid rows on phone & tablet */
 @media (max-width: 639px) {
   .metric-cell:nth-child(2n) {
@@ -2115,4 +2199,12 @@ body.modal-open {
   padding: var(--sp-4) var(--sp-6);
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+
+.score-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
